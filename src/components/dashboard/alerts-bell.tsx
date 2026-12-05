@@ -156,7 +156,7 @@ export function AlertsBell() {
       <span data-alerts-count={total} className="hidden" aria-hidden="true" />
 
       {open ? (
-        <div className="absolute right-0 z-50 mt-2 w-[min(100vw-2rem,22rem)] rounded-xl border border-border bg-surface shadow-lg sm:w-80">
+        <div className="absolute right-0 z-50 mt-2 w-[min(18rem,calc(100%-1rem))] rounded-xl border border-border bg-surface shadow-lg sm:w-80">
           <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-3">
             <div>
               <p className="text-sm font-semibold">Mis avisos</p>

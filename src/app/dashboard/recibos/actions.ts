@@ -7,6 +7,7 @@ import { writeAuditLog } from "@/lib/audit";
 import { assertAnyPermission, assertPermission } from "@/lib/auth/guards";
 import {
   balanceAfterPayment,
+  displayBalanceDue,
   owedAfterCourtesy,
   unappliedCourtesyAmount,
 } from "@/lib/contracts/amount-owed";
@@ -21,7 +22,7 @@ import { isSupabaseAdminConfigured, isSupabaseConfigured } from "@/lib/env";
 import { mapPostgresError, toUserMessage } from "@/lib/errors";
 import { requireSaved } from "@/lib/db/staff-write";
 import { PAYMENT_METHOD_LABELS } from "@/lib/labels";
-import { formatMoney, toNumber } from "@/lib/money";
+import { formatMoney, settleCents, toCents, toNumber } from "@/lib/money";
 import { formatZodIssues, firstRelation } from "@/lib/validation/form-helpers";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
@@ -444,6 +445,241 @@ export async function getPaymentReceipt(
     if (!data) return actionError("Recibo no encontrado.");
 
     return actionSuccess(data as PaymentReceipt);
+  } catch (error) {
+    return actionError(toUserMessage(error));
+  }
+}
+
+export type CustomerContractCredit = {
+  id: string;
+  code: string;
+  credit: number;
+};
+
+/** Contratos del mismo cliente con saldo a favor (balance negativo). */
+export async function listCustomerContractCredits(
+  customerId: string,
+  excludeContractId: string,
+): Promise<ActionResult<CustomerContractCredit[]>> {
+  try {
+    await assertAnyPermission(["finance.create", "finance.view"]);
+    if (!isSupabaseConfigured() || !customerId) return actionSuccess([]);
+    const supabase = await createClient();
+    const { data, error } = await supabase
+      .from("contracts")
+      .select("id, code, balance_due")
+      .eq("customer_id", customerId)
+      .neq("id", excludeContractId)
+      .is("deleted_at", null)
+      .lt("balance_due", -0.009)
+      .order("code", { ascending: false });
+    if (error) throw mapPostgresError(error);
+    const items = ((data ?? []) as Array<{
+      id: string;
+      code: string;
+      balance_due: number;
+    }>).map((row) => ({
+      id: row.id,
+      code: row.code,
+      credit: Math.abs(Number(row.balance_due)),
+    }));
+    return actionSuccess(items);
+  } catch (error) {
+    return actionError(toUserMessage(error));
+  }
+}
+
+/**
+ * Mueve saldo a favor de un contrato cerrado al saldo pendiente de otro
+ * del mismo cliente (cambio de vehículo). No crea ingreso nuevo: el dinero
+ * ya entró en el contrato de origen.
+ */
+export async function applyContractCredit(
+  formData: FormData,
+): Promise<ActionResult<{ code: string; amount: number }>> {
+  try {
+    const { user } = await assertPermission("finance.create");
+    if (!isSupabaseConfigured()) {
+      return actionError("Supabase no está configurado.");
+    }
+
+    const sourceId = String(formData.get("sourceContractId") ?? "").trim();
+    const targetId = String(formData.get("targetContractId") ?? "").trim();
+    const requested = Number(String(formData.get("amount") ?? "").replace(",", "."));
+    if (!sourceId || !targetId || sourceId === targetId) {
+      return actionError("Elija el contrato con saldo a favor.");
+    }
+    if (!Number.isFinite(requested) || requested <= 0) {
+      return actionError("Indique un monto mayor a cero.");
+    }
+
+    const supabase = await createClient();
+    const writer = isSupabaseAdminConfigured()
+      ? createAdminClient()
+      : supabase;
+
+    const { data: rows, error: loadError } = await writer
+      .from("contracts")
+      .select(
+        "id, code, customer_id, vehicle_id, reservation_id, status, total, amount_paid, balance_due, payment_status, notes",
+      )
+      .in("id", [sourceId, targetId])
+      .is("deleted_at", null);
+    if (loadError) throw mapPostgresError(loadError);
+
+    const list = (rows ?? []) as Array<{
+      id: string;
+      code: string;
+      customer_id: string;
+      vehicle_id: string;
+      reservation_id: string;
+      status: string;
+      total: number;
+      amount_paid: number;
+      balance_due: number;
+      payment_status: string;
+      notes: string | null;
+    }>;
+    const source = list.find((row) => row.id === sourceId);
+    const target = list.find((row) => row.id === targetId);
+    if (!source || !target) return actionError("Contrato no encontrado.");
+    if (source.customer_id !== target.customer_id) {
+      return actionError("El saldo a favor es de otro cliente.");
+    }
+    if (target.status === "CANCELLED") {
+      return actionError("No se puede abonar un contrato anulado.");
+    }
+
+    const creditCents = Math.max(0, -toCents(source.balance_due));
+    const pending = displayBalanceDue({
+      total: Number(target.total ?? 0),
+      amountPaid: target.amount_paid,
+      balanceDue: target.balance_due,
+      paymentStatus: target.payment_status,
+    });
+    const pendingCents = Math.max(0, toCents(pending));
+    if (creditCents <= 2) {
+      return actionError("Ese contrato ya no tiene saldo a favor.");
+    }
+    if (pendingCents <= 2) {
+      return actionError("Este contrato no tiene saldo pendiente.");
+    }
+
+    const applyCents = Math.min(creditCents, pendingCents, toCents(requested));
+    if (applyCents <= 0) return actionError("El monto no puede aplicarse.");
+    const apply = applyCents / 100;
+
+    // Move the stored saldo only. Never re-derive days or the daily rate.
+    const previousPaid = Number(target.amount_paid ?? 0);
+    const billing: ContractBillingSnapshot = {
+      owed: settleCents(previousPaid + pending),
+      previousPaid,
+      newPaid: settleCents(previousPaid + apply),
+      balanceDue: settleCents(pending - apply),
+      paymentStatus: pending - apply <= 0.009 ? "PAID" : "PARTIAL",
+    };
+
+    const sourceBalance = settleCents(Number(source.balance_due) + apply);
+    const sourcePaid = Math.max(
+      0,
+      settleCents(Number(source.amount_paid) - apply),
+    );
+    const stamp = `[Saldo a favor] Se trasladan ${formatMoney(apply)} a ${target.code}.`;
+    const sourceNotes = source.notes?.trim()
+      ? `${source.notes.trim()}\n${stamp}`
+      : stamp;
+
+    const { data: sourceSaved, error: sourceError } = await writer
+      .from("contracts")
+      .update({
+        amount_paid: sourcePaid,
+        balance_due: sourceBalance,
+        payment_status: "PAID",
+        notes: sourceNotes,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", sourceId)
+      .is("deleted_at", null)
+      .select("id")
+      .maybeSingle();
+    if (sourceError) throw mapPostgresError(sourceError);
+    if (!sourceSaved) {
+      return actionError("No se pudo descontar el saldo a favor.");
+    }
+
+    const concept = `Saldo a favor ${source.code}`;
+    const notes = `Traslado de saldo a favor desde ${source.code} hacia ${target.code}. No es un cobro nuevo.`;
+    const { data: receipt, error: receiptError } = await writer
+      .from("payment_receipts")
+      .insert({
+        customer_id: target.customer_id,
+        contract_id: targetId,
+        reservation_id: target.reservation_id,
+        amount: apply,
+        payment_method: "TRANSFER",
+        concept,
+        balance_remaining: billing.balanceDue,
+        notes,
+        receipt_kind: "PAYMENT",
+        created_by: user.id,
+      })
+      .select("id, code")
+      .single();
+    if (receiptError) {
+      await writer
+        .from("contracts")
+        .update({
+          amount_paid: source.amount_paid,
+          balance_due: source.balance_due,
+          payment_status: source.payment_status,
+          notes: source.notes,
+        })
+        .eq("id", sourceId)
+        .is("deleted_at", null);
+      throw mapPostgresError(receiptError);
+    }
+
+    try {
+      await tryUpdateContractBilling(supabase, targetId, billing);
+    } catch (billingError) {
+      await writer
+        .from("payment_receipts")
+        .update({ deleted_at: new Date().toISOString() })
+        .eq("id", (receipt as { id: string }).id)
+        .is("deleted_at", null);
+      await writer
+        .from("contracts")
+        .update({
+          amount_paid: source.amount_paid,
+          balance_due: source.balance_due,
+          payment_status: source.payment_status,
+          notes: source.notes,
+        })
+        .eq("id", sourceId)
+        .is("deleted_at", null);
+      throw billingError;
+    }
+
+    const receiptRow = receipt as { id: string; code: string };
+    await writeAuditLog({
+      userId: user.id,
+      action: "receipt.credit_transfer",
+      entityType: "payment_receipt",
+      entityId: receiptRow.id,
+      metadata: {
+        code: receiptRow.code,
+        amount: apply,
+        sourceContractId: sourceId,
+        targetContractId: targetId,
+      },
+    });
+
+    revalidatePath("/dashboard/recibos");
+    revalidatePath("/dashboard/contratos");
+    revalidatePath(`/dashboard/contratos/${sourceId}`);
+    revalidatePath(`/dashboard/contratos/${targetId}`);
+
+    return actionSuccess({ code: receiptRow.code, amount: apply });
   } catch (error) {
     return actionError(toUserMessage(error));
   }
@@ -1039,7 +1275,7 @@ export async function voidPaymentReceipt(
 
     const { data: existing, error: existingError } = await supabase
       .from("payment_receipts")
-      .select("id, code, amount, contract_id, income_id, receipt_kind")
+      .select("id, code, amount, contract_id, income_id, receipt_kind, notes")
       .eq("id", id)
       .is("deleted_at", null)
       .maybeSingle();
@@ -1056,12 +1292,93 @@ export async function voidPaymentReceipt(
       contract_id: string | null;
       income_id: string | null;
       receipt_kind?: "PAYMENT" | "REFUND" | null;
+      notes?: string | null;
     };
 
     const kind = receipt.receipt_kind === "REFUND" ? "REFUND" : "PAYMENT";
     const amount = Number(receipt.amount ?? 0);
 
-    if (receipt.contract_id && amount > 0) {
+    const creditSourceCode = receipt.notes?.match(
+      /desde (CTR-[\w-]+) hacia/,
+    )?.[1];
+    // Credit transfers move stored saldo only. Never re-derive days.
+    if (creditSourceCode && amount > 0) {
+      if (!receipt.contract_id) {
+        return actionError("El traslado de saldo no tiene contrato destino.");
+      }
+      const { data: sourceRow, error: sourceLoadError } = await dbClient
+        .from("contracts")
+        .select("id, amount_paid, balance_due")
+        .eq("code", creditSourceCode)
+        .is("deleted_at", null)
+        .maybeSingle();
+      if (sourceLoadError) throw mapPostgresError(sourceLoadError);
+      const sourceCredit = sourceRow as {
+        id: string;
+        amount_paid: number;
+        balance_due: number;
+      } | null;
+      if (!sourceCredit) {
+        return actionError(
+          "No se encontró el contrato de origen para devolver el saldo a favor.",
+        );
+      }
+
+      const { data: targetRow, error: targetLoadError } = await dbClient
+        .from("contracts")
+        .select("id, amount_paid, balance_due")
+        .eq("id", receipt.contract_id)
+        .is("deleted_at", null)
+        .maybeSingle();
+      if (targetLoadError) throw mapPostgresError(targetLoadError);
+      const targetCredit = targetRow as {
+        id: string;
+        amount_paid: number;
+        balance_due: number;
+      } | null;
+      if (!targetCredit) {
+        return actionError("No se encontró el contrato destino del traslado.");
+      }
+
+      const restoredPaid = Math.max(
+        0,
+        settleCents(Number(targetCredit.amount_paid) - amount),
+      );
+      const restoredBalance = settleCents(Number(targetCredit.balance_due) + amount);
+      requireSaved(
+        await dbClient
+          .from("contracts")
+          .update({
+            amount_paid: restoredPaid,
+            balance_due: restoredBalance,
+            payment_status:
+              restoredBalance <= 0.009
+                ? "PAID"
+                : restoredPaid > 0
+                  ? "PARTIAL"
+                  : "PENDING",
+          })
+          .eq("id", targetCredit.id)
+          .is("deleted_at", null)
+          .select("id")
+          .maybeSingle(),
+        "No se pudo revertir el saldo del contrato destino.",
+      );
+      requireSaved(
+        await dbClient
+          .from("contracts")
+          .update({
+            amount_paid: settleCents(Number(sourceCredit.amount_paid) + amount),
+            balance_due: settleCents(Number(sourceCredit.balance_due) - amount),
+            payment_status: "PAID",
+          })
+          .eq("id", sourceCredit.id)
+          .is("deleted_at", null)
+          .select("id")
+          .maybeSingle(),
+        "No se pudo devolver el saldo a favor al contrato de origen.",
+      );
+    } else if (receipt.contract_id && amount > 0) {
       // PAYMENT void ⇒ decrease paid (refund helper).
       // REFUND void ⇒ increase paid again (abono helper).
       const billing =

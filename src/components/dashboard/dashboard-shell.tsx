@@ -24,7 +24,7 @@ export function DashboardShell({ children }: { children: ReactNode }) {
           "pb-[calc(4.75rem+env(safe-area-inset-bottom,0px))] md:pb-4 lg:pb-6 print:h-auto print:overflow-visible print:pb-0",
         ].join(" ")}
       >
-        {children}
+        <div className="mx-auto w-full min-w-0 max-w-full">{children}</div>
       </main>
       <MobileBottomNav onOpenMore={() => setMobileNavOpen(true)} />
       <MobileNav open={mobileNavOpen} onOpenChange={setMobileNavOpen} />

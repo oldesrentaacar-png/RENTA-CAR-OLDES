@@ -293,6 +293,37 @@ lock(
   "APK 1.1.4 hardens camera URI grants, OPEN_DOCUMENT gallery, and capture=environment",
 );
 
+const creditSrc = read("src/app/dashboard/recibos/actions.ts");
+const creditFn = creditSrc.slice(
+  creditSrc.indexOf("export async function applyContractCredit"),
+  creditSrc.indexOf("export async function createPaymentReceipt"),
+);
+lock(
+  creditFn.includes("source.customer_id !== target.customer_id") &&
+    creditFn.includes("No es un cobro nuevo") &&
+    creditFn.includes("displayBalanceDue") &&
+    creditFn.includes("Never re-derive days") &&
+    !creditFn.includes("readContractBilling") &&
+    !creditFn.includes("createIncome") &&
+    !creditFn.includes("incomes"),
+  "Credit transfer stays on the same customer, uses stored saldo, and does not book new income",
+);
+const voidSrc = read("src/app/dashboard/recibos/actions.ts");
+lock(
+  voidSrc.includes("Credit transfers move stored saldo only") &&
+    voidSrc.includes("No se pudo devolver el saldo a favor al contrato de origen."),
+  "Voiding a credit transfer restores stored balances and does not reprice the rental",
+);
+const css = read("src/app/globals.css");
+lock(
+  css.includes("overflow-x: hidden") &&
+    css.includes("overflow-y: auto") &&
+    css.includes("safe-area-inset-left") &&
+    css.includes("safe-area-inset-right") &&
+    css.includes("@media screen"),
+  "Mobile page keeps horizontal safe area and vertical scroll",
+);
+
 console.log("");
 if (failed > 0) {
   console.error(`${failed} production lock(s) FAILED — do not ship`);

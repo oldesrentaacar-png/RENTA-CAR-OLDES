@@ -712,9 +712,9 @@ export function CloseContractWizard({
           </p>
         </CardHeader>
         <CardContent className="space-y-4">
-          <ol className="flex gap-2 overflow-x-auto pb-1">
+          <ol className="grid grid-cols-2 gap-2 sm:flex sm:overflow-x-auto sm:pb-1">
             {steps.map((step, index) => (
-              <li key={step.id} className="min-w-[9.5rem] flex-1">
+              <li key={step.id} className="min-w-0 sm:min-w-[9.5rem] sm:flex-1">
                 <button
                   type="button"
                     onClick={() => goToStep(index)}

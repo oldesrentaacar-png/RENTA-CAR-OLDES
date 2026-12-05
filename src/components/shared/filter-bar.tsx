@@ -30,7 +30,7 @@ export function FilterField({
   className?: string;
 }) {
   return (
-    <div className={cn("flex min-w-[140px] flex-1 flex-col gap-1.5", className)}>
+    <div className={cn("flex min-w-0 flex-1 flex-col gap-1.5 sm:min-w-[140px]", className)}>
       <span className="text-xs font-medium text-muted">{label}</span>
       {children}
     </div>

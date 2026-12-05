@@ -6,10 +6,12 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 
 import {
+  applyContractCredit,
   createPaymentReceipt,
   createPaymentRefund,
   getReceiptWhatsAppLink,
   voidPaymentReceipt,
+  type CustomerContractCredit,
 } from "@/app/dashboard/recibos/actions";
 import { SubmitButton } from "@/components/forms/submit-button";
 import { Badge } from "@/components/ui/badge";
@@ -33,6 +35,7 @@ type ContractReceiptsSectionProps = {
   amountPaid?: number;
   balanceDue?: number;
   total?: number;
+  credits?: CustomerContractCredit[];
 };
 
 const PAYMENT_OPTIONS = [
@@ -54,6 +57,7 @@ export function ContractReceiptsSection({
   amountPaid,
   balanceDue,
   total,
+  credits = [],
 }: ContractReceiptsSectionProps) {
   const router = useRouter();
   const [error, setErrorState] = useState<string | null>(null);
@@ -86,6 +90,32 @@ export function ContractReceiptsSection({
     }
     setMessage(`Recibo ${result.data.code} registrado.`);
     announceSuccess(`Recibo ${result.data.code} registrado.`);
+    router.refresh();
+  }
+
+  async function handleApplyCredit(formData: FormData) {
+    setError(null);
+    setMessage(null);
+    formData.set("targetContractId", contractId);
+    let result;
+    try {
+      result = await applyContractCredit(formData);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "No se pudo aplicar el saldo a favor.",
+      );
+      return;
+    }
+    if (!result.success) {
+      setError(result.error);
+      return;
+    }
+    setMessage(
+      `Recibo ${result.data.code}: se abonaron ${formatMoney(result.data.amount)} del saldo a favor.`,
+    );
+    announceSuccess(`Saldo a favor aplicado en ${result.data.code}.`);
     router.refresh();
   }
 
@@ -195,6 +225,43 @@ export function ContractReceiptsSection({
           <div className="rounded-lg border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-800">
             {message}
           </div>
+        ) : null}
+
+        {canCreate && credits.length > 0 && (balanceDue ?? 0) > 0.009 ? (
+          <form
+            action={handleApplyCredit}
+            className="space-y-3 rounded-xl border border-emerald-200 bg-emerald-50 p-4"
+          >
+            <p className="text-sm font-semibold text-emerald-950">
+              Abonar con saldo a favor
+            </p>
+            <p className="text-xs text-emerald-900">
+              El cliente ya pagó otro contrato (por ejemplo al cambiar de
+              vehículo). Esto pasa ese crédito a este saldo. No es un cobro
+              nuevo.
+            </p>
+            <Select
+              name="sourceContractId"
+              label="Contrato con saldo a favor"
+              defaultValue={credits[0]?.id ?? ""}
+              options={credits.map((credit) => ({
+                value: credit.id,
+                label: `${credit.code} · ${formatMoney(credit.credit)} a favor`,
+              }))}
+            />
+            <Input
+              name="amount"
+              label="Monto a pasar (USD)"
+              type="number"
+              min="0.01"
+              step="0.01"
+              defaultValue={String(
+                Math.min(credits[0]?.credit ?? 0, balanceDue ?? 0),
+              )}
+              required
+            />
+            <SubmitButton>Aplicar saldo a favor</SubmitButton>
+          </form>
         ) : null}
 
         {receipts.length === 0 ? (

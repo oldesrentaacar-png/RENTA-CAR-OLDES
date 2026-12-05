@@ -5,7 +5,10 @@ import {
   getContract,
   getContractDeliveryProgress,
 } from "@/app/dashboard/contratos/actions";
-import { listPaymentReceipts } from "@/app/dashboard/recibos/actions";
+import {
+  listCustomerContractCredits,
+  listPaymentReceipts,
+} from "@/app/dashboard/recibos/actions";
 import { ContractObservationsBox } from "@/components/contracts/contract-observations-box";
 import { ContractDetailActions } from "@/components/contracts/contract-actions";
 import { ContractExtraLinesEditor } from "@/components/contracts/contract-extra-lines-editor";
@@ -102,6 +105,11 @@ export default async function ContratoDetailPage({
         })
       : null;
   const receipts = receiptsResult?.success ? receiptsResult.data.items : [];
+  const creditsResult =
+    configured && contract && canFinanceCreate && pendingBalance > 0.009
+      ? await listCustomerContractCredits(contract.customer_id, contract.id)
+      : null;
+  const credits = creditsResult?.success ? creditsResult.data : [];
 
   const progressResult =
     configured && contract
@@ -544,6 +552,7 @@ export default async function ContratoDetailPage({
                   amountPaid={contract.amount_paid}
                   balanceDue={pendingBalance}
                   total={contract.total}
+                  credits={credits}
                 />
               </div>
             ) : null}

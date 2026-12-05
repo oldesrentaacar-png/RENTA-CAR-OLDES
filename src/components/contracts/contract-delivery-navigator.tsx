@@ -88,7 +88,7 @@ export function ContractDeliveryNavigator({
         </p>
       </CardHeader>
       <CardContent className="space-y-4">
-        <ol className="flex gap-2 overflow-x-auto pb-1">
+        <ol className="grid grid-cols-2 gap-2 sm:flex sm:overflow-x-auto sm:pb-1">
           {steps.map((step, index) => {
             const active = index === currentIndex;
             const pillClass = cn(
@@ -123,7 +123,7 @@ export function ContractDeliveryNavigator({
               </>
             );
             return (
-              <li key={step.id} className="min-w-[7.5rem] flex-1">
+              <li key={step.id} className="min-w-0 sm:min-w-[7.5rem] sm:flex-1">
                 {step.href ? (
                   isDocumentHref(step.href) ? (
                     <a
