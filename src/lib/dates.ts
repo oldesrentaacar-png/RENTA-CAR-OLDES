@@ -100,9 +100,18 @@ export function utcToAppLocalParts(date: Date | string): {
   };
 }
 
+/** Horas de cortesía antes de cobrar otro día. La configuración parte de 2. */
+export const DEFAULT_RENTAL_GRACE_HOURS = 2;
+
+/**
+ * Días cobrados entre salida y entrega.
+ * Hasta `graceHours` después de un día completo no suman otro día:
+ * 2 días + 2 h siguen siendo 2 días; 2 días + 2 h y 1 minuto ya son 3.
+ */
 export function rentalDaysBetween(
   startAt: Date | string,
   endAt: Date | string,
+  graceHours: number = DEFAULT_RENTAL_GRACE_HOURS,
 ): number {
   const start =
     typeof startAt === "string"
@@ -116,7 +125,13 @@ export function rentalDaysBetween(
   if (!Number.isFinite(diffMs) || diffMs <= 0) {
     return 1;
   }
-  const days = Math.ceil(diffMs / (1000 * 60 * 60 * 24));
+  const grace = Number.isFinite(graceHours)
+    ? Math.min(24, Math.max(0, graceHours))
+    : DEFAULT_RENTAL_GRACE_HOURS;
+  const graceMs = grace * 60 * 60 * 1000;
+  const billableMs = diffMs - graceMs;
+  if (billableMs <= 0) return 1;
+  const days = Math.ceil(billableMs / (1000 * 60 * 60 * 24));
   return Math.max(days, 1);
 }
 

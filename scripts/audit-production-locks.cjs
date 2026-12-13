@@ -314,6 +314,28 @@ lock(
     voidSrc.includes("No se pudo devolver el saldo a favor al contrato de origen."),
   "Voiding a credit transfer restores stored balances and does not reprice the rental",
 );
+const datesSrc = read("src/lib/dates.ts");
+function rentalDaysWithGrace(diffMs, graceHours = 2) {
+  if (!Number.isFinite(diffMs) || diffMs <= 0) return 1;
+  const grace = Math.min(24, Math.max(0, graceHours));
+  const billableMs = diffMs - grace * 60 * 60 * 1000;
+  if (billableMs <= 0) return 1;
+  return Math.max(1, Math.ceil(billableMs / (1000 * 60 * 60 * 24)));
+}
+const H = 60 * 60 * 1000;
+lock(
+  datesSrc.includes("DEFAULT_RENTAL_GRACE_HOURS = 2") &&
+    datesSrc.includes("const graceMs = grace * 60 * 60 * 1000") &&
+    datesSrc.includes("const billableMs = diffMs - graceMs") &&
+    rentalDaysWithGrace(48 * H) === 2 &&
+    rentalDaysWithGrace(50 * H) === 2 &&
+    rentalDaysWithGrace(50 * H + 60 * 1000) === 3 &&
+    rentalDaysWithGrace(24 * H) === 1 &&
+    rentalDaysWithGrace(26 * H) === 1 &&
+    rentalDaysWithGrace(26 * H + 60 * 1000) === 2 &&
+    rentalDaysWithGrace(72 * H) === 3,
+  "2h courtesy: 2 days + 2h stays 2 days; one minute more bills the extra day",
+);
 const css = read("src/app/globals.css");
 lock(
   css.includes("overflow-x: hidden") &&
